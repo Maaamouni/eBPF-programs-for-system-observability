@@ -1,0 +1,3 @@
+*.json
+*.o
+/ebpf/src/vmlinux.h
