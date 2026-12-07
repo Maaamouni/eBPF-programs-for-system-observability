@@ -1,5 +1,5 @@
 # Project 
-
+d
 
 ## Modules :
 
@@ -14,6 +14,24 @@ Linux kernel : sched_wakeup(pid) , ebpf Programe : save timestamp
 Linux kernel : sched_switch(next_pid), ebpf prgram: calculate latency : submit event to rust agent to export metrics.
 
 Metrics li ghaywslona n9do nchofo bihom :
+
+- Linux tracing:
+
+kaykhlina n3rfo 3la cpu t spika, machighir percentage of usage of cpu, but the reason why.
+
+- CPU tracing (perf)
+- Memory tracing
+- Network tracing
+- System call tracing (strace - ltrace- ftrace)
+
+bpfcc
+
+**concepts a metriser pour le cpu monitoring** :
+
+1. execve(), fork()user/kernel space 
+2. 
+3.
+4.
 
 - Memory Monitoring (tchof dght 3la la ram) liee pagination, swap
 - Disk I/O monitoring, bch n3rfo wach disk howa sabab latency
@@ -54,3 +72,14 @@ how to test it:
 3. Disk I/O
 4. Network retransmissions.
 
+## eBPF repo 
+
+1. 0-10 : basics
+2. 
+
+## requirements
+
+```bash
+sudo apt install clang llvm
+sudo apt install libbpf-dev
+```

@@ -1,3 +1,8 @@
 *.json
 *.o
 /ebpf/src/vmlinux.h
+
+
+# Added by cargo
+
+/agent/target
