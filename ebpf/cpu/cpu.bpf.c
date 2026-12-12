@@ -1,8 +1,3 @@
-// The bpf program that will be executed in the kernel
-
-// cpu monitoring
-// the idea behind, we want to see why our cpu spikes, cpu spikes -> top process cpu usage 
-// we detect process creation
 #include <vmlinux.h> // file has linux kernel types and structures.
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>

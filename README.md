@@ -1,5 +1,4 @@
 # Project 
-d
 
 ## Modules :
 
@@ -82,4 +81,32 @@ how to test it:
 ```bash
 sudo apt install clang llvm
 sudo apt install libbpf-dev
+```
+
+
+# A faire:
+
+## CPU Observability
+
+1. Temps d'un processus avant d'etre en etat "Runnable"
+2. Temps d'un processus en tant qu'a "Runnable"
+3. 
+
+## Memory Observability
+1. Evenement de OOM_Memory
+2. Pession memoire.
+3. Allocating / deallocation of memory
+
+
+## Disk I/O Observability
+
+
+## Network Observability
+
+## Compilation et test de code:
+
+```bash
+ecc code.bpf.c
+ecli run package.json
+sudo cat /sys/kernel/debug/tracing/trace_pipe
 ```
