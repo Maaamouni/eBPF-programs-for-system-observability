@@ -86,22 +86,30 @@ sudo apt install libbpf-dev
 
 # A faire:
 
-## CPU Observability
+## CPU Observability Metrics
 
 1. Temps d'un processus avant d'etre en etat "Runnable"
 2. Temps d'un processus en tant qu'a "Runnable"
 3. 
 
-## Memory Observability
+## Memory Observability Metrics
 1. Evenement de OOM_Memory
 2. Pession memoire.
 3. Allocating / deallocation of memory
 
 
-## Disk I/O Observability
+## Disk I/O Observability Metrics
+1. Read / write throughput (/proc/diskstats)
+2. Disk I/O Latency w/ tracpoints.
 
+## Network Observability Metrics
+1. RX/TX bytes (sys/class/net)
+2. TCP retransmissions (eBPF et TCP stats)
+nbr total:C'est le nombre total de retransmissions TCP détectées depuis le démarrage du collector
+3.
 
-## Network Observability
+### Point a chercher:
+- struct BPF_MAP how it works?
 
 ## Compilation et test de code:
 
