@@ -36,6 +36,9 @@ int BPF_PROG(disk_start, struct request *rq){
 SEC("tp/block/block_rq_complete")
 int BPF_PROG(disk_end, struct request *rq, blk_status_t error){
   // on calcule le nombre total de demnde de lecture sur disque qui sont fait.
+  if ((rq->cmd_flags & 0xff) != REQ_OP_WRITE)
+    return 0;
+
   __u32 cpt = 0;
   blk_status_t status = ;
 
@@ -62,3 +65,12 @@ int BPF_PROG(disk_end, struct request *rq, blk_status_t error){
 /*SEC("tp/block/tracepoint:block:block_rq_error")
 int compter_nbr_err(){
 }*/
+
+SEC("tp_btf/block_rq_error")
+int BPF_PROG(disk_error, struct request *rq, blk_status_t error, unsigned int nr_bytes){
+  __u32 idx = 0;
+  __u64 *total = bpf_map_lookup_elem(&disk_io_errors_total, &idx);
+  if (total)
+    (*total)++;
+  return 0;
+}
