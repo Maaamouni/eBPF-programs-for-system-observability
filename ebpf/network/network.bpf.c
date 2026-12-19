@@ -4,28 +4,15 @@
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
-struct tcp_retransmit_ctx {
-  struct trace_entry ent;
-
-  const void * skbaddr;
-  const void * skaddr;
-  
-  int state;
-  
-  __u16 sport;
-  __u16 dport;
-  __u16 family;
-  
-  __u8 saddr[4];
-  __u8 daddr[4];
-  
-  __u8 saddr_v6[16];
-  __u8 daddr_v6[16];
-  int err;
-};
+/* Retransmissions TCP.
+ * Le contexte du tracepoint est struct trace_event_raw_tcp_retransmit_skb
+ * (fourni par vmlinux.h) : pas besoin de recopier la structure à la main,
+ * et CO-RE ajuste les offsets si le format change d'un noyau à l'autre.
+ * dport est déjà en ordre hôte (le noyau fait ntohs dans le tracepoint).
+ */
 
 struct {
-  //per cpu counter pour que cela evite de modifier le compteur global.
+  /* compteur per-CPU : évite la contention sur un compteur global */
   __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
   __uint(max_entries, 1);
   __type(key, __u32);
@@ -35,43 +22,38 @@ struct {
 struct {
   __uint(type, BPF_MAP_TYPE_PERCPU_HASH);
   __uint(max_entries, 1024);
-  __type(key, __u32);
+  __type(key, __u16);
   __type(value, __u64);
 } tcp_retransmission_by_port SEC(".maps");
 
 SEC("tp/tcp/tcp_retransmit_skb")
-int tcp_retransmit(struct tcp_retransmit_ctx *ctx)
+int tcp_retransmit(struct trace_event_raw_tcp_retransmit_skb *ctx)
 {
-    __u32 zero = 0;
+  __u32 zero = 0;
 
-    /* Increment global counter */
-    __u64 *total = bpf_map_lookup_elem(
-        &tcp_retransmissions, &zero
-    );
+  /* Compteur global */
+  __u64 *total = bpf_map_lookup_elem(&tcp_retransmission, &zero);
+  if (total)
+    (*total)++;
 
-    if (total)
-        (*total)++;
+  /* Compteur par port destination */
+  __u16 port = ctx->dport;
+  __u64 *count = bpf_map_lookup_elem(&tcp_retransmission_by_port, &port);
 
-    /* Increment counter by destination port */
-    __u16 port = ctx->dport;
-
-    __u64 *count = bpf_map_lookup_elem(
-        &tcp_retransmissions_by_port, &port
-    );
-
-    if (count) {
+  if (count) {
+    (*count)++;
+  } else {
+    __u64 initial = 1;
+    /* BPF_NOEXIST échoue si un autre CPU a créé l'entrée entre-temps :
+     * on refait alors un lookup pour ne pas perdre l'événement. */
+    if (bpf_map_update_elem(&tcp_retransmission_by_port, &port, &initial,
+                            BPF_NOEXIST) != 0) {
+      count = bpf_map_lookup_elem(&tcp_retransmission_by_port, &port);
+      if (count)
         (*count)++;
-    } else {
-        __u64 initial = 1;
-
-        bpf_map_update_elem(
-            &tcp_retransmissions_by_port,
-            &port,
-            &initial,
-            BPF_NOEXIST
-        );
     }
+  }
   return 0;
 }
 
-//<Up>Ton Rust agent devra lire les valeurs de tous les CPUs et les additionner.
+/* L'agent Rust devra lire les valeurs de tous les CPU et les additionner. */

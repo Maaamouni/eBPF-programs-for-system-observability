@@ -2,78 +2,107 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 
-/* Memory monitoring
- * 1. Memeory pressure: RAM uses only 60% but its application are too slow.
- * Memory recalaim.
- * 
- * sudo bpftrace -lv "tracepoint:vmscan:mm_vmscan_memcg_reclaim_begin"
-    tracepoint:vmscan:mm_vmscan_memcg_reclaim_begin
-    unsigned long gfp_flags
-    u64 memcg_id
-    int order 
-
-    sudo bpftrace -lv "tracepoint:vmscan:mm_vmscan_memcg_reclaim_end"
-tracepoint:vmscan:mm_vmscan_memcg_reclaim_end
-    unsigned long nr_reclaimed
-    u64 memcg_id
- * */
+/* Memory monitoring : récupération mémoire (reclaim).
+ * Pression mémoire : la RAM n'est utilisée qu'à 60 % mais les applications
+ * sont lentes, car elles doivent récupérer des pages elles-mêmes.
+ *
+ *  - direct reclaim : mm_vmscan_direct_reclaim_begin / _end (global)
+ *  - memcg reclaim  : mm_vmscan_memcg_reclaim_begin / _end (limite cgroup)
+ *
+ * Les deux utilisent les mêmes formats (vmlinux.h) :
+ *   begin : struct trace_event_raw_mm_vmscan_direct_reclaim_begin_template
+ *           { ent; gfp_flags; memcg_id; order; }
+ *   end   : struct trace_event_raw_mm_vmscan_direct_reclaim_end_template
+ *           { ent; nr_reclaimed; memcg_id; }
+ * (la version précédente oubliait le champ "ent" -> mauvais offsets)
+ */
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
-// decalaration pour le map.
+#define RECLAIM_DIRECT 0
+#define RECLAIM_MEMCG  1
+
+struct reclaim_info {
+  __u64 count;            // nombre de reclaims terminés
+  __u64 duration_ns;      // durée cumulée
+  __u64 pages_reclaimed;  // pages récupérées cumulées
+};
+
+/* tid -> timestamp de début. La valeur est un __u64 : avant, la map
+ * déclarait struct reclaim_info (32 octets) mais on y écrivait un __u64
+ * (8 octets) -> rejet par le vérificateur.
+ */
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
   __uint(max_entries, 10240);
   __type(key, __u32);
+  __type(value, __u64);
+} direct_start SEC(".maps");
+
+struct {
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __uint(max_entries, 10240);
+  __type(key, __u32);
+  __type(value, __u64);
+} memcg_start SEC(".maps");
+
+/* Statistiques agrégées : [0] = direct, [1] = memcg */
+struct {
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, 2);
+  __type(key, __u32);
   __type(value, struct reclaim_info);
-} wakeup_times SEC(".maps");
+} reclaim_stats SEC(".maps");
 
-struct reclaim_info {
-  __u64 direct_reclaim_total;
-  __u64 direct_reclaim_duration;
-  __u64 direct_reclaim_pages_reclaimed_total;
-  __u64 direct_reclaim_active;
-};
+static __always_inline void on_begin(void *start_map)
+{
+  __u32 tid = (__u32)bpf_get_current_pid_tgid();
+  __u64 ts = bpf_ktime_get_ns();
+  bpf_map_update_elem(start_map, &tid, &ts, BPF_ANY);
+}
 
-struct mm_vmscan_memcg_reclaim_begin {
-  unsigned long gfp_flags;
-  __u64 memcg_id;
-  __s32 order;
-};
+static __always_inline void on_end(void *start_map, __u32 kind, __u64 nr_reclaimed)
+{
+  __u32 tid = (__u32)bpf_get_current_pid_tgid();
+  __u64 *start = bpf_map_lookup_elem(start_map, &tid);
+  if (!start)
+    return;
 
-struct mm_vmscan_memcg_reclaim_end {
-  unsigned long nr_reclaimed;
-  __u64 memcg_id;
-};
+  __u64 duration = bpf_ktime_get_ns() - *start;
+  bpf_map_delete_elem(start_map, &tid);
+
+  struct reclaim_info *info = bpf_map_lookup_elem(&reclaim_stats, &kind);
+  if (info) {
+    info->count++;
+    info->duration_ns += duration;
+    info->pages_reclaimed += nr_reclaimed;
+  }
+}
+
+SEC("tp/vmscan/mm_vmscan_direct_reclaim_begin")
+int direct_reclaim_begin(struct trace_event_raw_mm_vmscan_direct_reclaim_begin_template *ctx)
+{
+  on_begin(&direct_start);
+  return 0;
+}
+
+SEC("tp/vmscan/mm_vmscan_direct_reclaim_end")
+int direct_reclaim_end(struct trace_event_raw_mm_vmscan_direct_reclaim_end_template *ctx)
+{
+  on_end(&direct_start, RECLAIM_DIRECT, ctx->nr_reclaimed);
+  return 0;
+}
 
 SEC("tp/vmscan/mm_vmscan_memcg_reclaim_begin")
-int reclaim_begin(struct mm_vmscan_memcg_reclaim_begin *ctx){
-  __u32 pid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-  __u64 timestamp = bpf_ktime_get_ns(); // returns the current kernel time in nanosecond
-  // 
-  bpf_map_update_elem(
-    &wakeup_times,
-    &pid,
-    &timestamp,
-    BPF_ANY
-  );
-
+int memcg_reclaim_begin(struct trace_event_raw_mm_vmscan_direct_reclaim_begin_template *ctx)
+{
+  on_begin(&memcg_start);
   return 0;
 }
 
 SEC("tp/vmscan/mm_vmscan_memcg_reclaim_end")
-int reclaim_end(struct mm_vmscan_memcg_reclaim_end *ctx){
-  __u32 pid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-  __u64 *wakeup = bpf_map_lookup_elem(
-    &wakeup_times,
-    &pid
-  );
-
-  if (!wakeup)
-    return 0;
-  
-  __u64 latency = bpf_ktime_get_ns() - *wakeup;
-  bpf_printk("PID: %d | Latency: %%llu ns", pid, latency);
-  bpf_map_delete_elem(&wakeup_times, &pid);
+int memcg_reclaim_end(struct trace_event_raw_mm_vmscan_direct_reclaim_end_template *ctx)
+{
+  on_end(&memcg_start, RECLAIM_MEMCG, ctx->nr_reclaimed);
   return 0;
 }
