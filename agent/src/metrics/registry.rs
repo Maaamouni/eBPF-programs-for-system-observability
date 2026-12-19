@@ -5,6 +5,7 @@ use prometheus::{
     TextEncoder,
 };
 // modules.
+use crate::collectors::cpu::CpuMetrics;
 use crate::collectors::memory::MemoryMetrics;
 
 pub struct Metrics {
@@ -12,6 +13,8 @@ pub struct Metrics {
     pub mem_available: Gauge,
     pub psi_some: Gauge,
     pub psi_full: Gauge,
+    pub cpu_usage: Gauge,
+    pub cpu_cores: Gauge,
 }
 
 impl Metrics {
@@ -33,7 +36,19 @@ impl Metrics {
             "Memory PSI full avg10",
         ).unwrap();
 
+        let cpu_usage = Gauge::new(
+            "kestrel_cpu_usage_percent",
+            "Global CPU usage in percent (from /proc/stat)",
+        ).unwrap();
+
+        let cpu_cores = Gauge::new(
+            "kestrel_cpu_cores",
+            "Number of logical CPU cores",
+        ).unwrap();
+
         registry.register(Box::new(mem_available.clone())).unwrap();
+        registry.register(Box::new(cpu_usage.clone())).unwrap();
+        registry.register(Box::new(cpu_cores.clone())).unwrap();
         registry.register(Box::new(psi_some.clone())).unwrap();
         registry.register(Box::new(psi_full.clone())).unwrap();
 
@@ -42,6 +57,8 @@ impl Metrics {
             mem_available,
             psi_some,
             psi_full,
+            cpu_usage,
+            cpu_cores,
         }
     }
 
@@ -49,6 +66,11 @@ impl Metrics {
         self.mem_available.set(memory.mem_available_kb as f64);
         self.psi_some.set(memory.psi_some_avg10);
         self.psi_full.set(memory.psi_full_avg10);
+    }
+
+    pub fn update_cpu(&self, cpu: &CpuMetrics) {
+        self.cpu_usage.set(cpu.usage_percent);
+        self.cpu_cores.set(cpu.cores as f64);
     }
 
     pub fn encode(&self) -> Result<String, Box<dyn std::error::Error>> {

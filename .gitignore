@@ -1,8 +1,11 @@
-*.json
+# Artefacts eBPF générés (ecc / clang / bpftool)
+/ebpf/**/package.json
+/ebpf/**/*.skel.json
 *.o
-/ebpf/src/vmlinux.h
+/ebpf/include/vmlinux.h
 
+# Binaire Rust compilé commité par erreur
+/agent/memory
 
 # Added by cargo
-
 /agent/target

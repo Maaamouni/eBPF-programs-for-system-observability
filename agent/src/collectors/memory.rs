@@ -18,10 +18,12 @@ pub fn collect_memory() -> Result<MemoryMetrics, Box<dyn std::error::Error>> {
         .parse::<u64>()?;
 
     // Read /proc/pressure/memory
-    let pressure = fs::read_to_string("/proc/pressure/memory")?;
-
-    let psi_some_avg10 = parse_psi(&pressure, "some")?;
-    let psi_full_avg10 = parse_psi(&pressure, "full")?;
+    // PSI peut être désactivé (CONFIG_PSI=n ou psi=0) : dans ce cas on garde
+    // MemAvailable au lieu de faire échouer toute la collecte.
+    let (psi_some_avg10, psi_full_avg10) = match fs::read_to_string("/proc/pressure/memory") {
+        Ok(pressure) => (parse_psi(&pressure, "some")?, parse_psi(&pressure, "full")?),
+        Err(_) => (0.0, 0.0),
+    };
 
     Ok(MemoryMetrics {
         mem_available_kb,

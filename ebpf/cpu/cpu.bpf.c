@@ -1,11 +1,22 @@
-#include <vmlinux.h> // file has linux kernel types and structures.
+#include <vmlinux.h> // types et structures du noyau Linux
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
-// task 1: cpu scheduling latency, holding a process before got into cpu. 
 
-// PID -> wakeup timestamp
+/* Latence d'ordonnancement (run queue latency) :
+ * temps entre le moment où une tâche devient prête (runnable) et le moment
+ * où elle obtient réellement le CPU.
+ *
+ *   sched_wakeup / sched_wakeup_new -> t0 = now
+ *   sched_switch (préemption)       -> t0 = now pour prev si elle reste runnable
+ *   sched_switch (next)             -> latence = now - t0
+ */
+
+#define MAX_SLOTS 32
+#define TASK_RUNNING 0
+
+// PID (tid) -> timestamp du réveil
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 32768);
@@ -13,55 +24,79 @@ struct {
     __type(value, __u64);
 } wakeup_times SEC(".maps");
 
-struct sched_wakeup_ctx {
-    __u64 common_header;
-    char comm[16];
-    __s32 pid;
-    __s32 prio;
-    __s32 success;
-    __s32 target_cpu;
-};
+// Histogramme log2 de la latence en microsecondes
+// prq on ajoute le hist? c'est juste nue zone memoire dans le noyau
+// c'est un tableau de 32 copie de cpu 
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, MAX_SLOTS);
+    __type(key, __u32);
+    __type(value, __u64);
+} runq_latency_hist SEC(".maps");
 
-// Tracepoint: sched_wakeup
-SEC("tp/sched/sched_wakeup")
-int handle_wakeup(struct sched_wakeup_ctx *ctx)
+static __always_inline __u32 log2_u64(__u64 v)
 {
-    __u32 pid = ctx->pid;
-    __u64 timestamp = bpf_ktime_get_ns();
+    __u32 r = 0, shift;
+    shift = (v > 0xFFFFFFFF) << 5; v >>= shift; r |= shift;
+    shift = (v > 0xFFFF) << 4;     v >>= shift; r |= shift;
+    shift = (v > 0xFF) << 3;       v >>= shift; r |= shift;
+    shift = (v > 0xF) << 2;        v >>= shift; r |= shift;
+    shift = (v > 0x3) << 1;        v >>= shift; r |= shift;
+    r |= (v >> 1);
+    return r;
+}
 
-    bpf_map_update_elem(
-        &wakeup_times,
-        &pid,
-        &timestamp,
-        BPF_ANY
-    );
+static __always_inline void record_wakeup(__u32 pid)
+{
+    if (pid == 0) // tâche idle
+        return;
+    __u64 ts = bpf_ktime_get_ns();
+    bpf_map_update_elem(&wakeup_times, &pid, &ts, BPF_ANY);
+}
 
+// Le contexte réel est struct trace_event_raw_sched_wakeup_template (vmlinux.h)
+SEC("tp/sched/sched_wakeup")
+int handle_wakeup(struct trace_event_raw_sched_wakeup_template *ctx)
+{
+    record_wakeup(ctx->pid);
     return 0;
 }
 
-// Tracepoint: sched_switch
-SEC("tp/sched/sched_switch")
-int handle_switch(struct trace_event_raw_sched_switch *ctx)
+SEC("tp/sched/sched_wakeup_new")
+int handle_wakeup_new(struct trace_event_raw_sched_wakeup_template *ctx)
 {
-    __u32 pid = ctx->next_pid;
+    record_wakeup(ctx->pid);
+    return 0;
+}
 
-    __u64 *wakeup = bpf_map_lookup_elem(
-        &wakeup_times,
-        &pid
-    );
+/* tp_btf (et non "tp/") : on reçoit les vraies task_struct prev et next.
+ * Attention : dans le tracepoint "tp/", prev_state vaut TASK_REPORT_MAX (et
+ * non 0) pour une tâche préemptée, donc "prev_state == 0" ratait justement
+ * les préemptions. prev->__state, lui, vaut bien TASK_RUNNING (0).
+ */
+SEC("tp_btf/sched_switch")
+int BPF_PROG(handle_switch, bool preempt, struct task_struct *prev,
+             struct task_struct *next)
+{
+    /* Tâche préemptée mais toujours runnable : elle retourne dans la run
+     * queue, sa latence commence maintenant. */
+    if (prev->__state == TASK_RUNNING)
+        record_wakeup(prev->pid);
 
+    __u32 pid = next->pid;
+    __u64 *wakeup = bpf_map_lookup_elem(&wakeup_times, &pid);
     if (!wakeup)
         return 0;
 
-    __u64 latency = bpf_ktime_get_ns() - *wakeup;
-
-    // TODO:
-    // Send latency to Ring Buffer
-    // Or update a histogram map
-    
-    bpf_printk("PID: %d | Latency: %llu ns", pid, latency);
+    __u64 latency_ns = bpf_ktime_get_ns() - *wakeup;
     bpf_map_delete_elem(&wakeup_times, &pid);
+
+    __u32 slot = log2_u64(latency_ns / 1000);
+    if (slot >= MAX_SLOTS)
+        slot = MAX_SLOTS - 1;
+    __u64 *count = bpf_map_lookup_elem(&runq_latency_hist, &slot);
+    if (count)
+        (*count)++;
 
     return 0;
 }
-

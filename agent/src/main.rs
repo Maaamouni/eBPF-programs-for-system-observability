@@ -27,6 +27,7 @@ async fn main() {
 
     tokio::spawn(async move {
         let mut timer = interval(Duration::from_secs(2));
+        let mut previous_cpu = None;
 
         loop {
             timer.tick().await;
@@ -34,6 +35,14 @@ async fn main() {
             match collectors::memory::collect_memory() {
                 Ok(data) => collector_metrics.update_memory(&data),
                 Err(error) => eprintln!("Memory collection error: {error}"),
+            }
+
+            match collectors::cpu::collect_cpu(previous_cpu) {
+                Ok(data) => {
+                    collector_metrics.update_cpu(&data);
+                    previous_cpu = Some(data.sample);
+                }
+                Err(error) => eprintln!("CPU collection error: {error}"),
             }
         }
     });
