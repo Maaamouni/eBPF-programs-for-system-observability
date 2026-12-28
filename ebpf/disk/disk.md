@@ -13,10 +13,10 @@ BPF_MAP_TYPE_HASH : stockage de timestamp dans le kernel.
 
 | Métrique Prometheus visée | Map eBPF | Clé |
 |---|---|---|
-| `kestrel_disk_io_latency_microseconds` (histogramme) | `disk_io_latency_hist` | `op * 32 + log2(µs)` |
+| `kestrel_disk_io_latency_seconds{op}` (histogramme) | `disk_io_latency_hist` | `op * 32 + log2(µs)` |
 | `kestrel_disk_io_latency_seconds_sum` | `disk_io_latency_sum_ns` | `op` |
 | `kestrel_disk_io_requests_total{op}` | `disk_io_requests` | `op` (0 read, 1 write, 2 autre) |
-| `kestrel_disk_io_errors_total{status}` | `disk_io_errors_by_status` / `disk_io_errors_total` | statut `blk_status_t` |
+| `kestrel_disk_io_errors_total`, `kestrel_disk_io_errors_by_status_total{status}` | `disk_io_errors_total`, `disk_io_errors_by_status` | statut `blk_status_t` |
 
 Le début de la mesure se fait sur `block_rq_issue` (envoi au périphérique)
 et non `block_rq_insert`, qui n'est pas émis pour les requêtes qui ne
@@ -39,6 +39,4 @@ Les deux maps sont de type `PERCPU_ARRAY` ; le programme augmente localement
 les compteurs du CPU courant, et le lecteur en espace utilisateur devra sommer
 les valeurs de tous les CPU. Le statut zéro (`BLK_STS_OK`) est ignoré.
 
-Le collecteur Rust actuel ne charge pas encore le programme eBPF et ne lit pas
-ces maps. Les compteurs sont donc disponibles dans le programme, mais ne sont
-pas encore exposés dans `/metrics`.
+Le collecteur `agent/src/collectors/disk.rs` charge le programme et lit ces maps.

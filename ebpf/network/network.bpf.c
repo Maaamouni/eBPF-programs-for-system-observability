@@ -8,7 +8,7 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
  * Le contexte du tracepoint est struct trace_event_raw_tcp_retransmit_skb
  * (fourni par vmlinux.h) : pas besoin de recopier la structure à la main,
  * et CO-RE ajuste les offsets si le format change d'un noyau à l'autre.
- * dport est déjà en ordre hôte (le noyau fait ntohs dans le tracepoint).
+ * sport et dport sont déjà en ordre hôte (le noyau fait ntohs dans le tracepoint).
  */
 
 struct {
@@ -36,8 +36,10 @@ int tcp_retransmit(struct trace_event_raw_tcp_retransmit_skb *ctx)
   if (total)
     (*total)++;
 
-  /* Compteur par port destination */
-  __u16 port = ctx->dport;
+  /* Compteur par port de service. Côté serveur, dport est le port éphémère du
+   * client (ex : 51928) : on aurait une entrée par client. Le port du service
+   * est presque toujours le plus petit des deux. */
+  __u16 port = ctx->dport < ctx->sport ? ctx->dport : ctx->sport;
   __u64 *count = bpf_map_lookup_elem(&tcp_retransmission_by_port, &port);
 
   if (count) {

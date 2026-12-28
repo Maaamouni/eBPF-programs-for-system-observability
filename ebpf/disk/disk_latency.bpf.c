@@ -118,6 +118,11 @@ int BPF_PROG(disk_start, struct request *rq)
 SEC("tp_btf/block_rq_complete")
 int BPF_PROG(disk_end, struct request *rq, blk_status_t error, unsigned int nr_bytes)
 {
+  /* Le noyau peut terminer une requête en plusieurs morceaux : on attend le
+   * dernier, sinon une seule requête serait comptée plusieurs fois. */
+  if (nr_bytes < rq->__data_len)
+    return 0;
+
   __u64 key = (__u64)rq;
   __u32 op = op_index(rq);
 
