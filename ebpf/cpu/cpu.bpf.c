@@ -1,4 +1,4 @@
-#include <vmlinux.h> // types et structures du noyau Linux
+#include <vmlinux.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 
@@ -33,6 +33,14 @@ struct {
     __type(key, __u32);
     __type(value, __u64);
 } runq_latency_hist SEC(".maps");
+
+// Somme des latences en ns : Prometheus en a besoin pour calculer la moyenne
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} runq_latency_sum_ns SEC(".maps");
 
 static __always_inline __u32 log2_u64(__u64 v)
 {
@@ -69,11 +77,6 @@ int handle_wakeup_new(struct trace_event_raw_sched_wakeup_template *ctx)
     return 0;
 }
 
-/* tp_btf (et non "tp/") : on reçoit les vraies task_struct prev et next.
- * Attention : dans le tracepoint "tp/", prev_state vaut TASK_REPORT_MAX (et
- * non 0) pour une tâche préemptée, donc "prev_state == 0" ratait justement
- * les préemptions. prev->__state, lui, vaut bien TASK_RUNNING (0).
- */
 SEC("tp_btf/sched_switch")
 int BPF_PROG(handle_switch, bool preempt, struct task_struct *prev,
              struct task_struct *next)
@@ -97,6 +100,11 @@ int BPF_PROG(handle_switch, bool preempt, struct task_struct *prev,
     __u64 *count = bpf_map_lookup_elem(&runq_latency_hist, &slot);
     if (count)
         (*count)++;
+
+    __u32 zero = 0;
+    __u64 *sum = bpf_map_lookup_elem(&runq_latency_sum_ns, &zero);
+    if (sum)
+        *sum += latency_ns;
 
     return 0;
 }
