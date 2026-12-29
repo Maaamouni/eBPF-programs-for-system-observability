@@ -18,7 +18,7 @@ flowchart LR
         TP2["tracepoints block"]
         TP3["tracepoints vmscan / oom"]
         TP4["tracepoint tcp"]
-        PROCFS["/proc/stat<br/>/proc/meminfo<br/>/proc/pressure/memory"]
+        PROCFS["/proc/stat<br/>/proc/meminfo<br/>/proc/pressure/*<br/>/proc/diskstats<br/>/proc/net/dev"]
     end
 
     subgraph B["Programmes eBPF (C, ebpf/)"]
@@ -30,8 +30,8 @@ flowchart LR
     end
 
     subgraph A["Agent Rust (agent/)"]
-        COL["collectors/<br/>cpu.rs, memory.rs"]
-        REG["metrics/registry.rs<br/>(Gauges Prometheus)"]
+        COL["collectors/<br/>cpu, memory, disk,<br/>network, pressure"]
+        REG["metrics/registry.rs<br/>(Gauges, Counters, Histograms)"]
         HTTP["axum :9100 /metrics"]
     end
 
@@ -46,7 +46,7 @@ flowchart LR
     TP3 --> MEM
     TP4 --> NET
     CPU & DISK & MEM & NET --> MAPS
-    MAPS -. "pas encore lu (à faire)" .-> COL
+    MAPS -- "libbpf-rs" --> COL
     PROCFS --> COL
     COL --> REG --> HTTP
     PROM -- "scrape 5s<br/>host.docker.internal:9100" --> HTTP
@@ -54,9 +54,9 @@ flowchart LR
     GRAF --> PROM
 ```
 
-**Point clé :** aujourd'hui, l'agent Rust ne lit que `/proc`. Les programmes
-eBPF compilent et remplissent leurs maps, mais **aucun code ne les charge ni
-ne lit leurs maps depuis Rust**. C'est le principal chantier restant (§5).
+**Point clé :** l'agent charge les 6 programmes eBPF avec `libbpf-rs`
+(`agent/src/ebpf.rs`) et lit leurs maps toutes les 2 s. Sans root, il continue
+avec les seules métriques `/proc` et `kestrel_ebpf_program_loaded` vaut 0.
 
 ---
 
@@ -108,6 +108,7 @@ stateDiagram-v2
 |---|---|---|
 | `wakeup_times` | HASH tid → u64 | timestamp du passage en Runnable |
 | `runq_latency_hist` | PERCPU_ARRAY[32] | histogramme log2 en µs |
+| `runq_latency_sum_ns` | PERCPU_ARRAY[1] | somme des latences |
 
 ### 3.2 CPU : durée de vie d'un processus (`ebpf/cpu/cpu_usage.bpf.c`)
 
@@ -116,7 +117,8 @@ flowchart LR
     A["sched_process_exec<br/>start_times[pid] = now"] --> B["sched_process_exit"]
     B --> C["wall = now - start<br/>(temps réel écoulé)"]
     B --> D["cpu = task->se.sum_exec_runtime<br/>(temps réellement passé sur CPU)"]
-    C & D --> E["bpf_printk (trace_pipe)"]
+    C --> E[("process_lifetime_hist / _sum_ns")]
+    D --> F[("process_counters<br/>exec, exit, temps CPU")]
 ```
 
 ### 3.3 Disque : latence, requêtes, erreurs (`ebpf/disk/disk_latency.bpf.c`)
@@ -148,7 +150,7 @@ flowchart LR
         DS & MS --> ST[("reclaim_stats[0|1]<br/>count, duration_ns,<br/>pages_reclaimed")]
     end
     subgraph oom["oom_monitor.bpf.c"]
-        OV["oom/mark_victim"] --> V[("oom_victims[pid]<br/>rss, vm, uid, score")]
+        OV["oom/mark_victim"] --> V[("oom_events (ring buffer)<br/>comm, pid, uid, rss → logs de l'agent")]
         OV --> T[("oom_kills_total")]
     end
 ```
@@ -158,7 +160,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     R["tcp/tcp_retransmit_skb"] --> G[("tcp_retransmission<br/>PERCPU_ARRAY[1]")]
-    R --> P[("tcp_retransmission_by_port<br/>PERCPU_HASH dport → u64")]
+    R --> P[("tcp_retransmission_by_port<br/>PERCPU_HASH port du service → u64")]
 ```
 
 ### Pourquoi des maps PERCPU ?
@@ -176,61 +178,44 @@ En contrepartie, l'espace utilisateur doit **additionner** toutes les copies.
 
 ---
 
-## 4. Métriques exposées aujourd'hui (`/metrics`)
+## 4. Métriques exposées (`/metrics`)
 
-| Métrique | Source | Type |
+Depuis `/proc` et `/sys` (sans root) :
+
+| Métrique | Type |
+|---|---|
+| `kestrel_cpu_usage_percent`, `kestrel_cpu_cores` | gauge |
+| `kestrel_memory_available_kilobytes`, `kestrel_memory_total_kilobytes` | gauge |
+| `kestrel_swap_total_kilobytes`, `kestrel_swap_free_kilobytes` | gauge |
+| `kestrel_{cpu,memory,io}_psi_some_avg10`, `kestrel_{memory,io}_psi_full_avg10` | gauge |
+| `kestrel_disk_bytes_total{device,op}`, `kestrel_disk_busy_seconds_total{device}` | counter |
+| `kestrel_network_{bytes,errors,drops}_total{device,direction}` | counter |
+| `kestrel_ebpf_program_loaded{program}` | gauge |
+
+Depuis eBPF (root) :
+
+| Métrique | Programme | Type |
 |---|---|---|
-| `kestrel_memory_available_kilobytes` | `/proc/meminfo` | gauge |
-| `kestrel_memory_psi_some_avg10` | `/proc/pressure/memory` | gauge |
-| `kestrel_memory_psi_full_avg10` | `/proc/pressure/memory` | gauge |
-| `kestrel_cpu_usage_percent` | `/proc/stat` (delta entre 2 lectures) | gauge |
-| `kestrel_cpu_cores` | `/proc/stat` | gauge |
+| `kestrel_runq_latency_seconds` | `cpu` | histogram |
+| `kestrel_process_execs_total`, `kestrel_process_exits_total` | `cpu_usage` | counter |
+| `kestrel_process_cpu_seconds_total` | `cpu_usage` | counter |
+| `kestrel_process_lifetime_seconds` | `cpu_usage` | histogram |
+| `kestrel_disk_io_latency_seconds{op}` | `disk_latency` | histogram |
+| `kestrel_disk_io_requests_total{op}` | `disk_latency` | counter |
+| `kestrel_disk_io_errors_total`, `kestrel_disk_io_errors_by_status_total{status}` | `disk_latency` | counter |
+| `kestrel_memory_reclaim_total{kind}`, `kestrel_memory_reclaim_seconds_total{kind}`, `kestrel_memory_reclaimed_pages_total{kind}` | `memory` | counter |
+| `kestrel_oom_kills_total` | `oom_monitor` | counter |
+| `kestrel_tcp_retransmissions_total`, `kestrel_tcp_retransmissions_by_port_total{port}` | `network` | counter |
 
 ---
 
-## 5. Avancement et reste à faire
+## 5. Reste à faire
 
-```mermaid
-pie showData
-    title Avancement par brique (nb d'éléments)
-    "Fait et exposé dans /metrics" : 5
-    "eBPF écrit, pas encore lu par l'agent" : 6
-    "Pas commencé" : 7
-```
-
-| Brique | État | Reste à faire |
-|---|---|---|
-| eBPF CPU runqlat | ✅ compile | lire `runq_latency_hist` → histogramme Prometheus |
-| eBPF CPU usage | ✅ compile | remplacer `bpf_printk` par ring buffer / map |
-| eBPF disque | ✅ compile | exposer `kestrel_disk_io_latency_*`, `_requests_total`, `_errors_total` |
-| eBPF mémoire reclaim | ✅ compile | exposer `reclaim_stats` |
-| eBPF OOM | ✅ compile | ring buffer pour les victimes (comm, pid) ; nettoyer `oom_victims` |
-| eBPF réseau | ✅ compile | exposer `tcp_retransmission(_by_port)` |
-| **Chargeur eBPF dans l'agent** | ❌ | ajouter `libbpf-rs` (ou `aya`), charger les `.bpf.o`, lire les maps per-CPU |
-| Collecteur réseau `/sys/class/net` | ❌ | `network.rs` est vide : RX/TX bytes |
-| Débit disque `/proc/diskstats` | ❌ | collecteur Rust |
-| Règles d'alerte | ❌ | `moniroting/prometheus/rules/alerts.yml` est vide |
-| Alertmanager | ⚠️ | receiver `default` sans destination (mail, Slack…) |
-| Dashboards Grafana | ❌ | seule la datasource est provisionnée |
-| Tests de charge | ❌ | scripts `stress-ng`, `fio`, `tc netem` (README §test) |
-
-### Plan proposé
-
-```mermaid
-gantt
-    dateFormat YYYY-MM-DD
-    title Feuille de route suggérée
-    section Agent
-    Chargeur libbpf-rs + lecture maps per-CPU :a1, 2026-12-21, 4d
-    Exposer disque + réseau eBPF          :a2, after a1, 2d
-    Exposer CPU runqlat + reclaim + OOM   :a3, after a2, 2d
-    Collecteur /sys/class/net             :a4, 2026-12-21, 1d
-    section Monitoring
-    Règles d'alerte                       :m1, after a2, 1d
-    Dashboard Grafana provisionné         :m2, after a3, 2d
-    section Validation
-    Scripts stress (CPU, mem, fio, netem) :v1, after a3, 2d
-```
+| Brique | Reste à faire |
+|---|---|
+| Alertmanager | choisir une destination (mail, Slack…) : les alertes n'apparaissent que sur http://localhost:9093 |
+| Seuils d'alerte | à ajuster à la machine (`moniroting/prometheus/rules/alerts.yml`) |
+| Déploiement | service systemd pour lancer l'agent au démarrage |
 
 ---
 
@@ -247,10 +232,15 @@ sudo cat /sys/kernel/debug/tracing/trace_pipe   # sortie des bpf_printk
 # Agent
 cd agent
 cargo test
-cargo run                        # http://localhost:9100/metrics
+cargo build
+sudo ./target/debug/ebpf         # http://localhost:9100/metrics (sans sudo : /proc seulement)
+
+# Provoquer des problèmes (autre terminal, depuis la racine)
+tests/tcp_retransmit.sh
+tests/stress.sh cpu|memory|disk|process
 
 # Stack de monitoring
-docker compose up -d             # Prometheus :9090, Grafana :3000 (admin/admin)
+docker compose up -d             # Prometheus :9090, Grafana :3000 (admin/admin), dashboard « Kestrel »
 ```
 
 ---

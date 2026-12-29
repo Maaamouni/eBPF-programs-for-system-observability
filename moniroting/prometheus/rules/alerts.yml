@@ -1,0 +1,68 @@
+# Les seuils sont des points de départ : à ajuster selon la machine.
+groups:
+  - name: agent
+    rules:
+      - alert: KestrelAgentDown
+        expr: up{job="kestrel-ebpf-agent"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "L'agent Kestrel ne répond plus"
+      - alert: KestrelEbpfProgramNotLoaded
+        expr: kestrel_ebpf_program_loaded == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Programme eBPF {{ $labels.program }} non chargé (agent lancé sans root ?)"
+
+  - name: cpu
+    rules:
+      - alert: CpuContention
+        expr: histogram_quantile(0.99, sum by (le) (rate(kestrel_runq_latency_seconds_bucket[1m]))) > 0.02
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Contention CPU : 1 % des tâches attendent un CPU plus de {{ $value | humanizeDuration }}"
+
+  - name: memory
+    rules:
+      - alert: MemoryLow
+        expr: kestrel_memory_available_kilobytes / kestrel_memory_total_kilobytes < 0.10
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Il reste {{ $value | humanizePercentage }} de mémoire disponible"
+      - alert: MemoryPressure
+        expr: kestrel_memory_psi_some_avg10 > 10
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Des tâches attendent la mémoire {{ $value }} % du temps"
+      - alert: OomKill
+        expr: increase(kestrel_oom_kills_total[5m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "L'OOM killer a tué un processus (nom dans les logs de l'agent)"
+
+  - name: disk
+    rules:
+      - alert: DiskLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le, op) (rate(kestrel_disk_io_latency_seconds_bucket{op!="other"}[1m]))) > 0.1
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Disque lent ({{ $labels.op }}) : p95 à {{ $value | humanizeDuration }}"
+      - alert: DiskErrors
+        expr: increase(kestrel_disk_io_errors_total[5m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Le disque renvoie des erreurs d'E/S"
+
+  - name: network
+    rules:
+      - alert: TcpRetransmissionsHigh
+        expr: rate(kestrel_tcp_retransmissions_total[1m]) > 10
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} retransmissions TCP par seconde"
