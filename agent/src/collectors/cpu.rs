@@ -1,4 +1,7 @@
+use std::error::Error;
 use std::fs;
+
+use crate::ebpf::{read_histogram, read_percpu, EbpfModule, Histogram};
 
 /// Échantillon brut de la ligne agrégée `cpu` de /proc/stat (en jiffies).
 #[derive(Clone, Copy, Default)]
@@ -61,6 +64,60 @@ fn parse_cpu(stat: &str, previous: Option<CpuSample>) -> Result<CpuMetrics, Box<
     };
 
     Ok(CpuMetrics { usage_percent, cores, sample })
+}
+
+// --- eBPF : attente dans la file d'exécution (run queue) ---
+
+pub struct RunqCollector {
+    module: EbpfModule,
+}
+
+impl RunqCollector {
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        Ok(Self { module: EbpfModule::load("cpu/cpu.bpf.o")? })
+    }
+
+    pub fn collect(&self) -> Result<Histogram, Box<dyn Error>> {
+        read_histogram(
+            &self.module.map("runq_latency_hist")?,
+            &self.module.map("runq_latency_sum_ns")?,
+            0,
+        )
+    }
+}
+
+// --- eBPF : vie des processus ---
+
+pub struct ProcessMetrics {
+    pub execs: u64,
+    pub exits: u64,
+    /// Temps CPU consommé par les threads déjà terminés.
+    pub cpu_ns: u64,
+    pub lifetime: Histogram,
+}
+
+pub struct ProcessCollector {
+    module: EbpfModule,
+}
+
+impl ProcessCollector {
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        Ok(Self { module: EbpfModule::load("cpu/cpu_usage.bpf.o")? })
+    }
+
+    pub fn collect(&self) -> Result<ProcessMetrics, Box<dyn Error>> {
+        // Ordre de COUNT_EXEC, COUNT_EXIT, CPU_NS dans cpu_usage.bpf.c
+        let counters = self.module.map("process_counters")?;
+        let [execs] = read_percpu(&counters, &0u32.to_ne_bytes())?;
+        let [exits] = read_percpu(&counters, &1u32.to_ne_bytes())?;
+        let [cpu_ns] = read_percpu(&counters, &2u32.to_ne_bytes())?;
+        let lifetime = read_histogram(
+            &self.module.map("process_lifetime_hist")?,
+            &self.module.map("process_lifetime_sum_ns")?,
+            0,
+        )?;
+        Ok(ProcessMetrics { execs, exits, cpu_ns, lifetime })
+    }
 }
 
 #[cfg(test)]
